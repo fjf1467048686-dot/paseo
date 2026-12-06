@@ -1,0 +1,62 @@
+name: Build Paseo camera APK
+
+on:
+  push:
+    branches: [build/android-pr-10005]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      APP_VARIANT: production
+      CI: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e0effe37a762e3f499f3ff86e4fb8a21c5538811
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install locked dependencies
+        run: node scripts/npm-retry.mjs ci
+      - name: Build app dependencies
+        run: npm run build:app-deps
+      - name: Test the photo attachment flow
+        working-directory: packages/app
+        run: npx --no-install vitest run src/hooks/camera-image-capture.test.ts src/hooks/image-attachment-picker.test.ts --bail=1
+      - name: Generate the Android project
+        working-directory: packages/app
+        run: npx --no-install expo prebuild --platform android --no-install --non-interactive
+      - name: Build the universal APK
+        working-directory: packages/app/android
+        run: ./gradlew assembleRelease --no-daemon --max-workers=2 -Dorg.gradle.parallel=false -PreactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64
+      - name: Verify APK and camera support
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          apk=artifacts/Paseo-0.17.0-beta.1-camera-PR10005.apk
+          cp packages/app/android/app/build/outputs/apk/release/app-release.apk "$apk"
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > artifacts/apk-badging.txt
+          grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:|uses-permission:.*android.permission.CAMERA)' artifacts/apk-badging.txt
+          grep -q 'android.permission.CAMERA' artifacts/apk-badging.txt
+          unzip -Z1 "$apk" | grep -Fx assets/index.android.bundle
+          cd artifacts
+          sha256sum *.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paseo-camera-pr10005-apk
+          path: artifacts/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
